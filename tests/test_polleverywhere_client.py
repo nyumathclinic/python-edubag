@@ -16,6 +16,7 @@ from edubag.polleverywhere.client import (
     _folder_subtree,
     _JsonApi,
     _parse_timestamp,
+    _partition_assignments,
     _poll_from_api,
     _ReportJob,
     _resolve_folder,
@@ -150,8 +151,31 @@ class TestClientMethodsExist:
         assert "assignment" in params
 
     def test_sync_all_assignments_to_lms_signature(self):
-        params = list(inspect.signature(Client.sync_all_assignments_to_lms).parameters.keys())
+        params = inspect.signature(Client.sync_all_assignments_to_lms).parameters
         assert "cls" in params
+        assert params["select"].default is None
+
+
+class TestPartitionAssignments:
+    """Test the select filter used by sync_all_assignments_to_lms."""
+
+    def _assignments(self):
+        return [
+            Assignment(id=1, name="old", last_grade_sync=datetime(2026, 9, 4, 9, 0)),
+            Assignment(id=2, name="new", last_grade_sync=None),
+        ]
+
+    def test_none_selects_all(self):
+        to_sync, skipped = _partition_assignments(self._assignments(), None)
+        assert [a.id for a in to_sync] == [1, 2]
+        assert skipped == []
+
+    def test_select_filters_and_keeps_order(self):
+        to_sync, skipped = _partition_assignments(
+            self._assignments(), lambda a: a.last_grade_sync is None
+        )
+        assert [a.id for a in to_sync] == [2]
+        assert [a.id for a in skipped] == [1]
 
 
 class TestSyncAssignmentToLmsValidation:

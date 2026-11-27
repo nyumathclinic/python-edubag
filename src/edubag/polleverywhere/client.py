@@ -174,6 +174,17 @@ class Poll:
     owner_id: int | None = None
 
 
+def _partition_assignments(
+    assignments: Iterable[Assignment], select: Callable[[Assignment], bool] | None
+) -> tuple[list[Assignment], list[Assignment]]:
+    """Split assignments into (to sync, skipped) by ``select``; None selects all."""
+    to_sync: list[Assignment] = []
+    skipped: list[Assignment] = []
+    for assignment in assignments:
+        (to_sync if select is None or select(assignment) else skipped).append(assignment)
+    return to_sync, skipped
+
+
 def _parse_iso(text: str | None) -> datetime | None:
     """Parse an ISO 8601 timestamp from the JSON API, or return None."""
     if not text:
@@ -782,18 +793,32 @@ class Client(LMSClient):
 
         _run_sync_in_thread(_do_sync)
 
-    def sync_all_assignments_to_lms(self, cls: Class, headless: bool = True) -> list[Assignment]:
+    def sync_all_assignments_to_lms(
+        self,
+        cls: Class,
+        headless: bool = True,
+        select: Callable[[Assignment], bool] | None = None,
+    ) -> list[Assignment]:
         """Sync all eligible assignments in a class to the LMS.
 
         Assignments with no activities have a disabled "Sync Grades" button in
         the Poll Everywhere UI and are skipped, matching that behavior.
 
+        Each click queues a grade passback that Poll Everywhere runs in the
+        background, so syncing assignments that are already up to date delays
+        the ones that are not. Pass ``select`` to sync only some of them.
+
         Args:
             cls: The `Class` whose assignments should be synced.
             headless: Whether to run the browser in headless mode.
+            select: Optional filter. It is called with each eligible
+                `Assignment` (with ``last_grade_sync`` read from the
+                Gradebook page) and the assignment is synced only if it
+                returns True. Defaults to syncing every eligible assignment.
 
         Returns:
-            The list of `Assignment`s that were synced (skipped assignments are omitted).
+            The list of `Assignment`s that were synced (skipped assignments are
+            omitted). Their ``last_grade_sync`` is the time before this sync.
 
         Raises:
             RuntimeError: If authentication expired.
@@ -812,7 +837,7 @@ class Client(LMSClient):
                     # Gather eligible assignments into a plain list first, since
                     # clicking "Sync Grades" reloads/morphs the table and would
                     # invalidate a live, index-based locator collection.
-                    eligible: list[tuple[int, str]] = []
+                    eligible: list[Assignment] = []
                     rows = page.locator("tr[id^='lms_lti_advantage_assignment_']")
                     for i in range(rows.count()):
                         row = rows.nth(i)
@@ -828,22 +853,34 @@ class Client(LMSClient):
                             continue
 
                         cells = row.locator("td")
-                        name = (cells.nth(0).text_content() or "").strip()
-                        eligible.append((assignment_id, name))
+                        eligible.append(
+                            Assignment(
+                                id=assignment_id,
+                                name=(cells.nth(0).text_content() or "").strip(),
+                                last_grade_sync=_parse_timestamp(cells.nth(1).text_content()),
+                                class_id=cls.id,
+                            )
+                        )
 
-                    for assignment_id, name in eligible:
+                    to_sync, skipped = _partition_assignments(eligible, select)
+                    for assignment in skipped:
+                        logger.info(
+                            f"Skipping assignment {assignment.id} ({assignment.name}); "
+                            f"last synced {assignment.last_grade_sync or 'never'}"
+                        )
+
+                    for assignment in to_sync:
                         sync_button = page.locator(
-                            f"tr#lms_lti_advantage_assignment_{assignment_id} form[action$='/sync'] button"
+                            f"tr#lms_lti_advantage_assignment_{assignment.id} form[action$='/sync'] button"
                         )
                         try:
                             sync_button.click(timeout=15000)
                             page.wait_for_load_state("networkidle")
                         except (PlaywrightTimeoutError, PlaywrightError) as e:
-                            logger.warning(f"Could not sync assignment {assignment_id} ({name}): {e}")
+                            logger.warning(f"Could not sync assignment {assignment.id} ({assignment.name}): {e}")
                             continue
-                        assignment = Assignment(id=assignment_id, name=name, class_id=cls.id)
                         synced.append(assignment)
-                        logger.info(f"Synced grades for assignment {assignment_id} ({name})")
+                        logger.info(f"Synced grades for assignment {assignment.id} ({assignment.name})")
                 finally:
                     browser.close()
             return synced
