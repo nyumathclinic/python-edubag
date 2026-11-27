@@ -174,6 +174,11 @@ class EngagementAggregator:
         if denominator_cols:
             logger.debug(f"Available denominator columns: {denominator_cols}")
 
+        # Columns computed earlier in this run. A formula that names one of them
+        # means the fresh value, even when a source has a column of the same name
+        # (the gradebook export holds last upload's value of every output column).
+        computed: set[str] = set()
+
         for col_name, col_config in self.config.items():
             logger.info(f"Computing column: {col_name}")
             
@@ -196,6 +201,8 @@ class EngagementAggregator:
                     ]
                     for col in source_cols:
                         stripped_col = self._strip_column_metadata(col)
+                        if col in computed or stripped_col in computed:
+                            continue
                         backtick_replacement = f"`{source_name}_{stripped_col}`"
                         # Match the original full name (with metadata)
                         eval_formula = eval_formula.replace(f"`{col}`", backtick_replacement)
@@ -211,6 +218,8 @@ class EngagementAggregator:
                         if c != "Username"
                     ]
                     for col in source_cols:
+                        if col in computed or self._strip_column_metadata(col) in computed:
+                            continue
                         # Only replace if the column name isn't wrapped in backticks
                         # We'll use a regex to check for word boundaries
                         # Pattern: col not preceded/followed by backticks
@@ -282,6 +291,7 @@ class EngagementAggregator:
                 
             # Fill NaN with 0
             df[col_name] = df[col_name].fillna(0.0)
+            computed.add(col_name)
             
             logger.info(
                 f"  {col_name}: mean={df[col_name].mean():.2f}, "
