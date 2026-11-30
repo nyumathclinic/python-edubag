@@ -17,7 +17,7 @@ import platformdirs
 from dotenv import load_dotenv
 from loguru import logger
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from edubag.albert.term import Term
@@ -71,6 +71,19 @@ def _run_sync_in_thread(func: Callable[..., T], *args, **kwargs) -> T:
     if exception_container:
         raise exception_container[0]
     return result_container[0]
+
+
+AUTH_EXPIRED_MESSAGE = "Authentication session expired"
+
+
+def _is_auth_expired(exc: BaseException) -> bool:
+    """Whether ``exc`` reports an expired login, as opposed to any other failure.
+
+    Retry loops must re-authenticate only on this: re-authenticating deletes the saved
+    auth state, so doing it after an ordinary page error logs the user out (and a
+    headless login then hangs waiting for credentials).
+    """
+    return AUTH_EXPIRED_MESSAGE in str(exc)
 
 
 # Values of the settings form's "Submission Type" radio.
@@ -411,15 +424,14 @@ class GradescopeClient(LMSClient):
                 result_path = self._save_roster_session(course, save_dir, headless)
                 return [result_path]
             except RuntimeError as e:
-                if attempt < max_retries:
-                    logger.warning(f"RuntimeError: {e} Authentication may have expired.")
-                    logger.info("Re-authenticating...")
+                if attempt < max_retries and _is_auth_expired(e):
+                    logger.warning(f"RuntimeError: {e} Re-authenticating...")
                     if self.auth_state_path.exists():
                         self.auth_state_path.unlink()
                     self.authenticate(headless=headless)
                     continue
                 else:
-                    logger.error(f"Max retries exceeded. RuntimeError: {e}")
+                    logger.error(f"RuntimeError: {e}")
                     raise
         return []
 
@@ -695,14 +707,13 @@ class GradescopeClient(LMSClient):
 
                 return result
             except RuntimeError as e:
-                if attempt < max_retries:
-                    logger.warning(f"RuntimeError: {e} Authentication may have expired.")
-                    logger.info("Re-authenticating...")
+                if attempt < max_retries and _is_auth_expired(e):
+                    logger.warning(f"RuntimeError: {e} Re-authenticating...")
                     if self.auth_state_path.exists():
                         self.auth_state_path.unlink()
                     self.authenticate(username=username, password=password, headless=headless)
                 else:
-                    logger.error(f"Max retries exceeded. RuntimeError: {e}")
+                    logger.error(f"RuntimeError: {e}")
                     raise
         return []
 
@@ -815,7 +826,7 @@ class GradescopeClient(LMSClient):
                 return [result_path]
             except RuntimeError as e:
                 if attempt < max_retries:
-                    if "Authentication session expired" in str(e):
+                    if _is_auth_expired(e):
                         logger.warning(f"RuntimeError: {e} Re-authenticating...")
                         if self.auth_state_path.exists():
                             self.auth_state_path.unlink()
@@ -823,7 +834,7 @@ class GradescopeClient(LMSClient):
                         continue
                     raise
                 else:
-                    logger.error(f"Max retries exceeded. RuntimeError: {e}")
+                    logger.error(f"RuntimeError: {e}")
                     raise
         return []
 
@@ -896,7 +907,7 @@ class GradescopeClient(LMSClient):
         try:
             return session()
         except RuntimeError as e:
-            if "Authentication session expired" not in str(e):
+            if not _is_auth_expired(e):
                 raise
             logger.warning(f"RuntimeError: {e} Re-authenticating...")
             if self.auth_state_path.exists():
@@ -1300,15 +1311,14 @@ class GradescopeClient(LMSClient):
                 self._send_roster_session(course, csv_path, notify=notify, role=role, headless=headless)
                 return
             except RuntimeError as e:
-                if attempt < max_retries:
-                    logger.warning(f"RuntimeError: {e} Authentication may have expired.")
-                    logger.info("Re-authenticating...")
+                if attempt < max_retries and _is_auth_expired(e):
+                    logger.warning(f"RuntimeError: {e} Re-authenticating...")
                     if self.auth_state_path.exists():
                         self.auth_state_path.unlink()
                     self.authenticate(headless=headless)
                     continue
                 else:
-                    logger.error(f"Max retries exceeded. RuntimeError: {e}")
+                    logger.error(f"RuntimeError: {e}")
                     raise
 
     def _send_roster_session(
@@ -1377,29 +1387,57 @@ class GradescopeClient(LMSClient):
                     page.get_by_role("button", name="Select CSV", exact=False).click()
                     page.get_by_label("File *Please select a").set_input_files(csv_path)
 
-                    # Scope selectors to the visible dialog to avoid duplicate IDs
-                    dialog = page.locator("dialog").filter(has_text="Import course members")
-
-                    # Handle notify checkbox using JavaScript (form elements may not be "visible" due to styling)
-                    notify_checkbox = dialog.locator("#notify_by_email")
-                    if notify_checkbox.count() > 0:
-                        # Use JavaScript to set the checkbox state directly
-                        current_checked = notify_checkbox.is_checked()
-                        if notify != current_checked:
-                            # Toggle using JavaScript to bypass visibility requirements
-                            notify_checkbox.evaluate("el => el.click()")
-                        logger.debug(f"Notify checkbox set to: {notify}")
-
-                    # Handle role radio button selection using JavaScript
-                    role_radio = dialog.locator(f"input[name='options[role]'][value='{role_value}']")
-                    if role_radio.count() > 0:
-                        # Use JavaScript to click the radio button directly
-                        role_radio.evaluate("el => el.click()")
-                        logger.debug(f"Role set to: {role}")
-
-                    # Step through import flow
                     page.get_by_role("button", name="Next", exact=False).click()
-                    page.get_by_role("button", name="Import", exact=False).click()
+
+                    # The column-matching step. Scope selectors to the visible dialog to
+                    # avoid duplicate IDs.
+                    dialog = page.locator("dialog").filter(has_text="Import course members")
+                    dialog.get_by_text("Match columns from your CSV file").wait_for()
+
+                    # Gradescope expects one "Full Name" column by default and keeps Import
+                    # disabled until it is mapped. Our rosters have separate First Name /
+                    # Last Name columns, which need the dialog's split-name toggle.
+                    full_name_column = dialog.locator("#full_name_column")
+                    split_names = dialog.get_by_text(
+                        "My CSV file has separate first and last name columns"
+                    )
+                    if (
+                        full_name_column.count() > 0
+                        and not full_name_column.input_value()
+                        and split_names.is_visible()
+                    ):
+                        split_names.click()
+                        logger.debug("Mapped separate first and last name columns")
+
+                    # Set notify and role with JavaScript (the inputs may be styled
+                    # invisible). The notify box starts checked, so it must be found and
+                    # verified: otherwise every imported user would be emailed.
+                    notify_checkbox = dialog.locator("#notify_by_email")
+                    if notify_checkbox.count() == 0:
+                        raise RuntimeError("Email-notification checkbox not found in import dialog")
+                    if notify_checkbox.is_checked() != notify:
+                        notify_checkbox.evaluate("el => el.click()")
+                    if notify_checkbox.is_checked() != notify:
+                        raise RuntimeError(f"Could not set email notification to {notify}")
+                    logger.debug(f"Notify checkbox set to: {notify}")
+
+                    role_radio = dialog.locator(f"input[name='options[role]'][value='{role_value}']")
+                    if role_radio.count() == 0:
+                        raise RuntimeError(f"Role option {role!r} not found in import dialog")
+                    role_radio.evaluate("el => el.click()")
+                    if not role_radio.is_checked():
+                        raise RuntimeError(f"Could not select role {role!r}")
+                    logger.debug(f"Role set to: {role}")
+
+                    import_button = dialog.get_by_role("button", name="Import", exact=False)
+                    try:
+                        expect(import_button).to_be_enabled(timeout=10000)
+                    except AssertionError:
+                        raise RuntimeError(
+                            "Import button is disabled: Gradescope could not map the CSV's "
+                            "name/email columns"
+                        ) from None
+                    import_button.click()
 
                     # Wait for the import to finish: the page is already idle when Import is
                     # clicked, so waiting on load state alone closes the browser too early and
@@ -1463,13 +1501,13 @@ class GradescopeClient(LMSClient):
             try:
                 return self._list_assignments_session(course, headless)
             except RuntimeError as e:
-                if attempt < max_retries:
+                if attempt < max_retries and _is_auth_expired(e):
                     logger.warning(f"RuntimeError: {e} Re-authenticating...")
                     if self.auth_state_path.exists():
                         self.auth_state_path.unlink()
                     self.authenticate(headless=headless)
                     continue
-                logger.error(f"Max retries exceeded. RuntimeError: {e}")
+                logger.error(f"RuntimeError: {e}")
                 raise
         return []
 
@@ -1536,13 +1574,13 @@ class GradescopeClient(LMSClient):
             try:
                 return self._post_all_grades_session(course, headless)
             except RuntimeError as e:
-                if attempt < max_retries:
+                if attempt < max_retries and _is_auth_expired(e):
                     logger.warning(f"RuntimeError: {e} Re-authenticating...")
                     if self.auth_state_path.exists():
                         self.auth_state_path.unlink()
                     self.authenticate(headless=headless)
                     continue
-                logger.error(f"Max retries exceeded. RuntimeError: {e}")
+                logger.error(f"RuntimeError: {e}")
                 raise
         return []
 
@@ -1752,7 +1790,7 @@ class GradescopeClient(LMSClient):
                     course, assignment, pdf_path, allow_region_shift, dry_run, headless, state
                 )
             except RuntimeError as e:
-                if attempt < max_retries and "Authentication session expired" in str(e):
+                if attempt < max_retries and _is_auth_expired(e):
                     logger.warning(f"RuntimeError: {e} Re-authenticating...")
                     if self.auth_state_path.exists():
                         self.auth_state_path.unlink()
@@ -2282,7 +2320,7 @@ class GradescopeClient(LMSClient):
                     dry_run, headless, state,
                 )  # fmt: skip
             except RuntimeError as e:
-                if attempt < max_retries and "Authentication session expired" in str(e):
+                if attempt < max_retries and _is_auth_expired(e):
                     logger.warning(f"RuntimeError: {e} Re-authenticating...")
                     if self.auth_state_path.exists():
                         self.auth_state_path.unlink()

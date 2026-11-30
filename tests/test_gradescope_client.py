@@ -362,3 +362,50 @@ class TestReplaceTemplatePdf:
         assert result.exit_code == 0
         assert "--exam-ok" in result.output
 
+
+
+class TestReauthOnlyOnExpiredSession:
+    """Retry loops must not discard the saved login over ordinary page errors."""
+
+    @staticmethod
+    def _client(tmp_path: Path) -> GradescopeClient:
+        auth = tmp_path / "auth.json"
+        auth.write_text("{}")
+        return GradescopeClient(auth_state_path=auth)
+
+    @pytest.mark.parametrize(
+        ("method", "session", "kwargs"),
+        [
+            ("send_roster", "_send_roster_session", {"course": "1", "csv_path": Path(__file__)}),
+            ("save_roster", "_save_roster_session", {"course": "1"}),
+            ("list_assignments", "_list_assignments_session", {"course": "1"}),
+        ],
+    )
+    def test_page_error_keeps_auth(self, tmp_path, method, session, kwargs):
+        client = self._client(tmp_path)
+        with (
+            patch.object(client, session, side_effect=RuntimeError("Error during roster upload: Timeout")),
+            patch.object(client, "authenticate") as mock_auth,
+        ):
+            with pytest.raises(RuntimeError, match="Timeout"):
+                getattr(client, method)(**kwargs)
+        mock_auth.assert_not_called()
+        assert client.auth_state_path.exists()
+
+    def test_expired_session_reauthenticates_and_retries(self, tmp_path):
+        client = self._client(tmp_path)
+        with (
+            patch.object(
+                client,
+                "_send_roster_session",
+                side_effect=[RuntimeError("Authentication session expired. Please re-authenticate."), None],
+            ) as mock_session,
+            patch.object(client, "authenticate") as mock_auth,
+        ):
+            client.send_roster(course="1", csv_path=Path(__file__))
+        mock_auth.assert_called_once()
+        assert mock_session.call_count == 2
+
+    def test_is_auth_expired(self):
+        assert gs_client._is_auth_expired(RuntimeError("Error during x: Authentication session expired."))
+        assert not gs_client._is_auth_expired(RuntimeError("Locator.click: Timeout 30000ms exceeded."))
