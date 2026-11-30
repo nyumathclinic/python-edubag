@@ -669,6 +669,31 @@ def export_submissions(
         typer.echo(f"Submissions export saved to {path}")
 
 
+@client_app.command("export-evaluations")
+def export_evaluations(
+    course: Annotated[str, typer.Argument(help="Gradescope course ID")],
+    assignments: Annotated[List[str], typer.Argument(help="Assignment IDs")],
+    save_dir: Annotated[Path, typer.Option(help="Target directory")] = Path("."),
+    headless: Annotated[
+        bool,
+        typer.Option(
+            "--headless/--headed",
+            help="Run browser headless (for automation) or headed (for debugging)",
+        ),
+    ] = True,
+    base_url: Annotated[
+        str | None, typer.Option(help="Override Gradescope base URL")
+    ] = None,
+    auth_state_path: Annotated[
+        Path | None, typer.Option(help="Path to stored auth state JSON")
+    ] = None,
+) -> None:
+    """Download each assignment's "Export Evaluations" zip (rubric items applied, per question)."""
+    client = GradescopeClient(base_url=base_url, auth_state_path=auth_state_path)
+    for path in client.save_evaluations_export(course, assignments, save_dir, headless=headless):
+        typer.echo(f"Evaluations saved to {path}")
+
+
 @client_app.command("upload-scans")
 def upload_scans(
     course: Annotated[str, typer.Argument(help="Gradescope course ID")],

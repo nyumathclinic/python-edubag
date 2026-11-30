@@ -10,7 +10,7 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Callable, Collection, TypeVar
 from urllib.parse import urljoin
 
 import platformdirs
@@ -981,6 +981,7 @@ class GradescopeClient(LMSClient):
         headless: bool = True,
         username: str | None = None,
         password: str | None = None,
+        evaluations: Collection[str] = (),
     ) -> Path:
         """Save a snapshot of the grading of one or more assignment containers (version sets).
 
@@ -997,7 +998,12 @@ class GradescopeClient(LMSClient):
                              "versions": [{"id", "title", "version_name",
                                            "num_active_submissions", "grading_progress",
                                            "scores_csv": file name or null,
+                                           "evaluations_zip": file name or null,
                                            "dashboard": GradingDashboard assignment props}]}]}
+
+        For the containers listed in ``evaluations``, each version's "Export Evaluations" zip
+        (rubric items applied per question submission; see ``edubag.gradescope.evaluations``)
+        is saved as ``<assignment id>_evaluations.zip``.
 
         ``version_name`` is the version's link text on the container page (e.g. "Version A");
         ``title``, ``num_active_submissions`` and ``grading_progress`` come from the
@@ -1077,6 +1083,11 @@ class GradescopeClient(LMSClient):
                                     save_dir,
                                     filename=f"{version['id']}_scores.csv",
                                 ).name
+                            version["evaluations_zip"] = None
+                            if str(container) in {str(c) for c in evaluations}:
+                                version["evaluations_zip"] = self._evaluations_export_in_page(
+                                    page, course, version["id"], save_dir
+                                ).name
                         snapshot["containers"].append(
                             {"id": str(container), "title": entry.get("title"), "versions": versions}
                         )
@@ -1088,6 +1099,54 @@ class GradescopeClient(LMSClient):
             path.write_text(json.dumps(snapshot, indent=2))
             logger.info(f"Saved grading snapshot of course {course} to {path}")
             return path
+
+        return self._with_reauth(lambda: _run_sync_in_thread(_do), headless, username, password)
+
+    def _evaluations_export_in_page(self, page: Page, course: str, assignment: str, save_dir: Path) -> Path:
+        """Download one assignment's "Export Evaluations" zip with an authenticated page."""
+        url = f"{self._assignment_url(course, assignment)}/export_evaluations"
+        response = page.request.get(url, timeout=0)  # built on request; large exams take a while
+        if "login" in response.url:
+            raise RuntimeError("Authentication session expired. Please re-authenticate.")
+        if not response.ok or "zip" not in (response.headers.get("content-type") or ""):
+            raise RuntimeError(
+                f"Export Evaluations of assignment {assignment} failed: HTTP {response.status} "
+                f"({response.headers.get('content-type')})"
+            )
+        save_dir = Path(save_dir)
+        save_dir.mkdir(parents=True, exist_ok=True)
+        path = save_dir / f"{assignment}_evaluations.zip"
+        path.write_bytes(response.body())
+        logger.info(f"Saved evaluations of assignment {assignment} to {path}")
+        return path
+
+    def save_evaluations_export(
+        self,
+        course: str,
+        assignments: list[str],
+        save_dir: Path,
+        headless: bool = True,
+        username: str | None = None,
+        password: str | None = None,
+    ) -> list[Path]:
+        """Download the "Export Evaluations" zip of each assignment (one CSV per question).
+
+        Returns:
+            One ``<assignment id>_evaluations.zip`` path per assignment.
+        """
+
+        def _do() -> list[Path]:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=headless)
+                try:
+                    page = browser.new_context(storage_state=self.auth_state_path).new_page()
+                    page.goto(f"{self._course_url(course)}/assignments")
+                    page.wait_for_load_state("networkidle")
+                    if "login" in page.url:
+                        raise RuntimeError("Authentication session expired. Please re-authenticate.")
+                    return [self._evaluations_export_in_page(page, course, a, save_dir) for a in assignments]
+                finally:
+                    browser.close()
 
         return self._with_reauth(lambda: _run_sync_in_thread(_do), headless, username, password)
 
