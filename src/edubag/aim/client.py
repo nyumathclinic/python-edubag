@@ -297,7 +297,8 @@ class AimClient(LMSClient):
             rows = [
                 r
                 for r in portal.parse_completed_table(html)
-                if (filter is None or filter.matches(r))
+                if r.checkbox_id
+                and (filter is None or filter.matches(r))
                 and (keys is None or r.key in keys)
                 and (want is None or want(r))
             ]
@@ -418,6 +419,8 @@ class AimClient(LMSClient):
     def _upload_file(self, page, config: UploadConfig, a: Action) -> None:
         assert a.row is not None
         _, row = self._session_row(page, a.row.key)
+        if not row.checkbox_id:
+            raise AimError("The exam session has no checkbox to upload to")
         page.locator(f"#{row.checkbox_id}").check()
         page.locator(f"#{portal.UPLOAD_TITLE_ID}").fill(config.title_for(a.student))
         page.locator(f"#{portal.UPLOAD_FILE_ID}").set_input_files(str(a.student.pdf))

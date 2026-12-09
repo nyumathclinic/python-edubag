@@ -123,6 +123,8 @@ class ExamRow:
 def _grid_rows(html: str, grid_id: str, columns: dict[str, str], what: str):
     """The data rows of an AIM GridView as ``(cells, checkbox, index)``.
 
+    ``checkbox`` is None for a data row without one.
+
     ``index`` maps each field in ``columns`` (header text -> field) to its cell position.
     Header text is matched ignoring case. Raises ValueError if the table or a column is missing;
     an empty-result page gives no rows.
@@ -148,10 +150,11 @@ def _grid_rows(html: str, grid_id: str, columns: dict[str, str], what: str):
         if r is header:
             continue
         cells = r.find_all("td", recursive=False)
-        checkbox = r.find("input", type="checkbox")
-        if len(cells) < len(names) or checkbox is None:
+        if len(cells) < len(names):
             continue  # pager/empty-data rows
-        yield cells, checkbox, index
+        # A data row has no checkbox when the portal offers no action on it
+        # (e.g. a session not yet approved); it still counts toward the total.
+        yield cells, r.find("input", type="checkbox"), index
 
 
 def _mailto(cell) -> str:
@@ -179,7 +182,7 @@ def parse_completed_table(html: str) -> list[ExamRow]:
                 late=values["late"],
                 proctor=values["proctor"],
                 uploaded_on=parse_date(values["uploaded_on"]),
-                checkbox_id=checkbox.get("id", ""),
+                checkbox_id=checkbox.get("id", "") if checkbox else "",
             )
         )
     return out
@@ -276,7 +279,7 @@ def parse_upcoming_table(html: str) -> list[UpcomingRow]:
                 exam_date=parse_date(values["exam_date"]),
                 time_range=values["time_range"],
                 status=_text(strong) if strong else values["status"],
-                checkbox_id=checkbox.get("id", ""),
+                checkbox_id=checkbox.get("id", "") if checkbox else "",
                 files=_exam_files(status_cell),
             )
         )

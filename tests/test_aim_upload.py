@@ -57,6 +57,18 @@ def test_parse_upcoming(rows):
     assert len({r.key for r in rows}) == len(rows)
 
 
+def test_parse_upcoming_keeps_rows_without_checkbox():
+    # AIM omits the checkbox on some sessions; they still count toward "Records Found".
+    html = FIXTURE.read_text()
+    box = f'id="{portal.CONTROL_PREFIX}GV_ctl06_ChkBox"'
+    assert box in html
+    start = html.rindex("<input", 0, html.index(box))
+    end = html.index(">", html.index(box)) + 1
+    rows = portal.parse_upcoming_table(html[:start] + html[end:])
+    assert len(rows) == 9
+    assert [r.checkbox_id for r in rows].count("") == 1
+
+
 def test_netid_needs_nyu_address():
     row = portal.UpcomingRow("1", "S", "C", "1", "N", "x1@example.com", "Quiz", None, "", "Approved", "", [])
     assert row.netid == ""
