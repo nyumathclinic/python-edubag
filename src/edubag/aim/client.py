@@ -271,6 +271,24 @@ class AimClient(LMSClient):
 
         return self._session(work, headless, username, password, term)
 
+    def list_upcoming(
+        self,
+        headless: bool = True,
+        username: str | None = None,
+        password: str | None = None,
+        term: str | None = None,
+    ) -> list[UpcomingRow]:
+        """Every scheduled session in Upcoming Exams for the current term (read-only)."""
+        return self._session(
+            lambda page, html: portal.parse_upcoming_table(html),
+            headless,
+            username,
+            password,
+            term,
+            open_page=self._open_exams,
+            read_only=True,
+        )
+
     def save_exams(
         self,
         save_dir: Path,

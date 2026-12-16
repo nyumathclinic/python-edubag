@@ -239,6 +239,15 @@ class UpcomingRow:
         user, _, domain = self.email.lower().partition("@")
         return user if domain == "nyu.edu" else ""
 
+    def to_json(self) -> dict:
+        d = asdict(self)
+        d["exam_date"] = self.exam_date.isoformat() if self.exam_date else None
+        for f in d["files"]:
+            f["uploaded_on"] = f["uploaded_on"].isoformat() if f["uploaded_on"] else None
+        d["netid"] = self.netid
+        d["key"] = self.key
+        return d
+
 
 def _exam_files(cell) -> list[ExamFile]:
     out = []

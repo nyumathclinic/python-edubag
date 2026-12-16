@@ -241,3 +241,28 @@ def test_cli_help():
     result = CliRunner().invoke(app, ["client", "upload-exams", "--help"])
     assert result.exit_code == 0
     assert "--dry-run" in result.output
+
+
+def test_list_upcoming_is_read_only(monkeypatch, rows):
+    client = AimClient(auth_state_path=Path("/nonexistent"))
+    calls = []
+    monkeypatch.setattr(client, "_session", _fake_session([FIXTURE.read_text()], calls))
+    got = client.list_upcoming()
+    assert calls == [("session", True)]
+    assert [r.key for r in got] == [r.key for r in rows]
+
+
+def test_upcoming_to_json(rows):
+    d = json.loads(json.dumps(rows[1].to_json()))
+    assert d["netid"] == "pp2345"
+    assert d["exam_date"] == "2026-11-20"
+    assert d["files"][0]["uploaded_on"] == "2026-11-17"
+    assert d["key"] == rows[1].key
+
+
+def test_list_upcoming_cli_prints_counts_not_names(monkeypatch, rows):
+    monkeypatch.setattr(AimClient, "list_upcoming", lambda self, **kw: rows)
+    result = CliRunner().invoke(app, ["client", "list-upcoming"])
+    assert result.exit_code == 0
+    assert "Approved" in result.output
+    assert not any(r.name in result.output for r in rows)

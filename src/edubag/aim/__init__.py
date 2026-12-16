@@ -1,6 +1,7 @@
 """AIM (accessiblelearning.com) instructor portal: testing-center exams for NYU's Moses Center."""
 
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Annotated
 
@@ -82,6 +83,33 @@ def list_exams(
             f"{r.time_range:<28} uploaded {r.uploaded_on}  {r.name}"
         )
     typer.echo(f"{len(rows)} exam(s) matching {flt.describe()}", err=True)
+
+
+@client_app.command("list-upcoming")
+def list_upcoming(
+    crn: Crn = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of counts")] = False,
+    term: Term = None,
+    headless: Headless = True,
+    base_url: BaseUrl = None,
+    auth_state_path: AuthStatePath = None,
+) -> None:
+    """Count scheduled sessions in Upcoming Exams by CRN, type and status (--json for the rows)."""
+    client = AimClient(base_url=base_url, auth_state_path=auth_state_path)
+    try:
+        rows = client.list_upcoming(headless=headless, term=term)
+    except AimError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(code=1) from e
+    if crn:
+        rows = [r for r in rows if r.crn in set(crn)]
+    if as_json:
+        typer.echo(json.dumps([r.to_json() for r in rows], indent=2))
+        return
+    counts = Counter((r.crn, r.type, r.status) for r in rows)
+    for (c, t, st), n in sorted(counts.items()):
+        typer.echo(f"{c}  {t:<6} {st:<12} {n}")
+    typer.echo(f"{len(rows)} upcoming session(s)", err=True)
 
 
 @client_app.command("save-exams")
