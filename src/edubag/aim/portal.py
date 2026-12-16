@@ -21,6 +21,11 @@ A row whose exam file has been uploaded has a "View File" section in its Status 
 file's title, upload date, and a ``Testing.aspx?Step=Exams&Plan=Delete&...`` link. Checking rows,
 filling the "Upcoming Exam File Upload" form (title, file) and clicking "Upload Selected File"
 attaches one file to every checked row.
+
+``Testing.aspx?Step=Dates`` ("Exam Dates") lists the class exams themselves (CRN, Type, Exam Date,
+Length, and a count of Scheduled sessions), with no student data. ``Overview.aspx`` ("Students Who
+Requested Accommodations") lists one row per student request per class, with Status, Exam
+Multiplier and Alternative Testing.
 """
 
 from __future__ import annotations
@@ -290,6 +295,126 @@ def parse_upcoming_table(html: str) -> list[UpcomingRow]:
                 status=_text(strong) if strong else values["status"],
                 checkbox_id=checkbox.get("id", "") if checkbox else "",
                 files=_exam_files(status_cell),
+            )
+        )
+    return out
+
+
+# Testing.aspx?Step=Dates (Exam Dates): one row per class exam, no student data
+DATES_GRID_ID = CONTROL_PREFIX + "GVED"
+DATES_PAGE_SIZE_ID = CONTROL_PREFIX + "PgGVED_DDLShowLimit"
+DATES_COLUMNS = {
+    "CRN": "crn",
+    "Subject": "subject",
+    "Course": "course",
+    "Section": "section",
+    "Type": "type",
+    "Exam Date": "exam_date",
+    "Length": "length",
+    "Scheduled": "scheduled",
+}
+
+
+@dataclass
+class ExamDateRow:
+    """One class exam on the Exam Dates page; ``scheduled`` counts booked student sessions."""
+
+    crn: str
+    subject: str
+    course: str
+    section: str
+    type: str
+    exam_date: dt.date | None
+    length: str
+    scheduled: int
+
+    def to_json(self) -> dict:
+        d = asdict(self)
+        d["exam_date"] = self.exam_date.isoformat() if self.exam_date else None
+        return d
+
+
+def parse_exam_dates(html: str) -> list[ExamDateRow]:
+    """The class exams of a ``Testing.aspx?Step=Dates`` (Exam Dates) page."""
+    out = []
+    for cells, _checkbox, index in _grid_rows(html, DATES_GRID_ID, DATES_COLUMNS, "Exam dates"):
+        v = {f: _text(cells[i]) for f, i in index.items()}
+        m = re.search(r"\d+", v["scheduled"])
+        out.append(
+            ExamDateRow(
+                crn=v["crn"],
+                subject=v["subject"],
+                course=v["course"],
+                section=v["section"],
+                type=v["type"],
+                exam_date=parse_date(v["exam_date"]),
+                length=v["length"],
+                scheduled=int(m.group()) if m else 0,
+            )
+        )
+    return out
+
+
+# Overview.aspx ("Students Who Requested Accommodations")
+OVERVIEW_GRID_ID = CONTROL_PREFIX + "GV"
+OVERVIEW_PAGE_SIZE_ID = CONTROL_PREFIX + "PgGV_DDLShowLimit"
+OVERVIEW_COLUMNS = {
+    "CRN": "crn",
+    "Subject": "subject",
+    "Course": "course",
+    "Section": "section",
+    "Student's Full Name": "name",
+    "Status": "status",
+    "Exam Multiplier": "exam_multiplier",
+    "Alternative Testing": "alternative_testing",
+}
+
+
+@dataclass
+class AccommodationRow:
+    """One student's accommodation request for one class."""
+
+    crn: str
+    subject: str
+    course: str
+    section: str
+    name: str
+    email: str
+    status: str  # e.g. Emailed, Read, Cancelled
+    exam_multiplier: str
+    alternative_testing: bool
+
+    @property
+    def netid(self) -> str:
+        user, _, domain = self.email.lower().partition("@")
+        return user if domain == "nyu.edu" else ""
+
+    @property
+    def active(self) -> bool:
+        return self.status.casefold() != "cancelled"
+
+    def to_json(self) -> dict:
+        d = asdict(self)
+        d["netid"] = self.netid
+        return d
+
+
+def parse_accommodations(html: str) -> list[AccommodationRow]:
+    """The request rows of an ``Overview.aspx`` page."""
+    out = []
+    for cells, _checkbox, index in _grid_rows(html, OVERVIEW_GRID_ID, OVERVIEW_COLUMNS, "Accommodation requests"):
+        v = {f: _text(cells[i]) for f, i in index.items()}
+        out.append(
+            AccommodationRow(
+                crn=v["crn"],
+                subject=v["subject"],
+                course=v["course"],
+                section=v["section"],
+                name=v["name"],
+                email=_mailto(cells[index["name"]]),
+                status=v["status"],
+                exam_multiplier=v["exam_multiplier"],
+                alternative_testing=v["alternative_testing"].casefold() == "yes",
             )
         )
     return out

@@ -31,7 +31,7 @@ from playwright.sync_api import sync_playwright
 from edubag import nyu_sso
 from edubag.aim import portal, upload
 from edubag.aim.ledger import Ledger
-from edubag.aim.portal import ExamFilter, ExamRow, UpcomingRow
+from edubag.aim.portal import AccommodationRow, ExamDateRow, ExamFilter, ExamRow, UpcomingRow
 from edubag.aim.upload import Action, UploadConfig
 from edubag.clients import LMSClient, run_sync_in_thread
 
@@ -68,6 +68,15 @@ class DownloadBatch:
     rows: list[ExamRow]
     zip_path: Path
     files: list[Path] = field(default_factory=list)
+
+
+@dataclass
+class AimSnapshot:
+    """What a reminder check needs from AIM, read in one session."""
+
+    exam_dates: list[ExamDateRow]
+    accommodations: list[AccommodationRow]
+    upcoming: list[UpcomingRow]
 
 
 class AimClient(LMSClient):
@@ -157,10 +166,18 @@ class AimClient(LMSClient):
             page, self.exams_url, portal.EXAMS_PAGE_SIZE_ID, portal.parse_upcoming_table, "Upcoming exams"
         )
 
-    def _open_grid(self, page, url: str, page_size_id: str, parse: Callable[[str], list], what: str) -> str:
+    def _open_grid(
+        self,
+        page,
+        url: str,
+        page_size_id: str,
+        parse: Callable[[str], list],
+        what: str,
+        expect: str = "Testing.aspx",
+    ) -> str:
         page.goto(url)
         page.wait_for_load_state("domcontentloaded")
-        if "Testing.aspx" not in page.url:
+        if expect not in page.url:
             raise RuntimeError(f"AIM did not open the {what} page (at {page.url})")
         html = page.content()
         total = portal.parse_record_count(html)
@@ -288,6 +305,67 @@ class AimClient(LMSClient):
             open_page=self._open_exams,
             read_only=True,
         )
+
+    def _open_dates(self, page) -> str:
+        """Go to Testing > Exam Dates with all rows on one page; return its HTML."""
+        return self._open_grid(page, self.dates_url, portal.DATES_PAGE_SIZE_ID, portal.parse_exam_dates, "Exam dates")
+
+    def _open_overview(self, page) -> str:
+        """Go to Overview (accommodation requests) with all rows on one page; return its HTML."""
+        return self._open_grid(
+            page,
+            self.overview_url,
+            portal.OVERVIEW_PAGE_SIZE_ID,
+            portal.parse_accommodations,
+            "Accommodation requests",
+            expect="Overview.aspx",
+        )
+
+    @property
+    def dates_url(self) -> str:
+        return self.base_url + "instructor/Testing.aspx?Step=Dates"
+
+    @property
+    def overview_url(self) -> str:
+        return self.base_url + "instructor/Overview.aspx"
+
+    def list_exam_dates(self, headless: bool = True, username=None, password=None, term=None) -> list[ExamDateRow]:
+        """Every class exam on the Exam Dates page (read-only)."""
+        return self._session(
+            lambda page, html: portal.parse_exam_dates(html),
+            headless,
+            username,
+            password,
+            term,
+            open_page=self._open_dates,
+            read_only=True,
+        )
+
+    def list_accommodations(
+        self, headless: bool = True, username=None, password=None, term=None
+    ) -> list[AccommodationRow]:
+        """Every accommodation request on the Overview page (read-only)."""
+        return self._session(
+            lambda page, html: portal.parse_accommodations(html),
+            headless,
+            username,
+            password,
+            term,
+            open_page=self._open_overview,
+            read_only=True,
+        )
+
+    def snapshot(self, headless: bool = True, username=None, password=None, term=None) -> AimSnapshot:
+        """Exam dates, accommodation requests and upcoming sessions, in one read-only login."""
+
+        def work(page, html):
+            return AimSnapshot(
+                exam_dates=portal.parse_exam_dates(html),
+                accommodations=portal.parse_accommodations(self._open_overview(page)),
+                upcoming=portal.parse_upcoming_table(self._open_exams(page)),
+            )
+
+        return self._session(work, headless, username, password, term, open_page=self._open_dates, read_only=True)
 
     def save_exams(
         self,

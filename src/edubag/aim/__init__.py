@@ -112,6 +112,53 @@ def list_upcoming(
     typer.echo(f"{len(rows)} upcoming session(s)", err=True)
 
 
+@client_app.command("list-dates")
+def list_dates(
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of a table")] = False,
+    term: Term = None,
+    headless: Headless = True,
+    base_url: BaseUrl = None,
+    auth_state_path: AuthStatePath = None,
+) -> None:
+    """List the class exams on the Exam Dates page (no student data)."""
+    client = AimClient(base_url=base_url, auth_state_path=auth_state_path)
+    try:
+        rows = client.list_exam_dates(headless=headless, term=term)
+    except AimError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(code=1) from e
+    if as_json:
+        typer.echo(json.dumps([r.to_json() for r in rows], indent=2))
+        return
+    for r in rows:
+        typer.echo(f"{r.crn}  {r.subject} {r.course}.{r.section}  {r.type:<10} {r.exam_date}  {r.scheduled} scheduled")
+    typer.echo(f"{len(rows)} exam date(s)", err=True)
+
+
+@client_app.command("list-accommodations")
+def list_accommodations(
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of counts")] = False,
+    term: Term = None,
+    headless: Headless = True,
+    base_url: BaseUrl = None,
+    auth_state_path: AuthStatePath = None,
+) -> None:
+    """Count accommodation requests on the Overview page by CRN, status and alternative testing."""
+    client = AimClient(base_url=base_url, auth_state_path=auth_state_path)
+    try:
+        rows = client.list_accommodations(headless=headless, term=term)
+    except AimError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(code=1) from e
+    if as_json:
+        typer.echo(json.dumps([r.to_json() for r in rows], indent=2))
+        return
+    counts = Counter((r.crn, r.status, "alt testing" if r.alternative_testing else "-") for r in rows)
+    for (c, st, alt), n in sorted(counts.items()):
+        typer.echo(f"{c}  {st:<10} {alt:<12} {n}")
+    typer.echo(f"{len(rows)} request(s)", err=True)
+
+
 @client_app.command("save-exams")
 def save_exams(
     save_dir: Annotated[Path, typer.Option(help="Directory to extract the exam PDFs into")],
