@@ -906,7 +906,7 @@ def setup_exam(
     client = GradescopeClient(base_url=base_url, auth_state_path=auth_state_path)
     try:
         results = client.setup_exam(
-            config, replace_rubrics=replace_rubrics, dry_run=dry_run, headless=headless, version_set=version_set
+            config, replace_rubrics=replace_rubrics, dry_run=dry_run, headless=headless, group_versions=version_set
         )
     except Exception as e:
         typer.echo(f"Failed to set up '{config.title}': {e}", err=True)
