@@ -1999,6 +1999,7 @@ class GradescopeClient(LMSClient):
         replace_rubrics: bool = False,
         dry_run: bool = False,
         headless: bool = True,
+        version_set: bool = True,
     ) -> dict:
         """Create a multi-version exam: assignments, outlines, rubrics and version set.
 
@@ -2016,6 +2017,9 @@ class GradescopeClient(LMSClient):
             replace_rubrics: Replace a question's rubric that differs from the file.
             dry_run: Report what would change, but send nothing.
             headless: Whether to run the browser in headless mode.
+            version_set: Group the versions into a version set. False leaves
+                them as they are, for setting up some of an exam's versions
+                now and grouping them all on a later run.
 
         Returns:
             dict: ``versions``, a list with each version's ``version``,
@@ -2126,6 +2130,8 @@ class GradescopeClient(LMSClient):
                             else:
                                 log.append(("would set" if dry_run else "set") + f" student visibility to {visibility}")
 
+                    if not version_set:
+                        return {"versions": results, "version_set": "left the versions' grouping alone"}
                     ids = [r["assignment"] for r in results]
                     if None not in ids:
                         table_data = _assignments(page)

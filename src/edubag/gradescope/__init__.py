@@ -846,6 +846,14 @@ def setup_exam(
         bool,
         typer.Option("--replace-rubrics", help="Replace question rubrics that differ from the files"),
     ] = False,
+    version_set: Annotated[
+        bool,
+        typer.Option(
+            "--version-set/--no-version-set",
+            help="Group the versions into a version set, or leave their grouping alone "
+            "(when the config lists only some of the exam's versions)",
+        ),
+    ] = True,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Report what would change, but send nothing")
     ] = False,
@@ -885,7 +893,9 @@ def setup_exam(
     Every step is skipped if already done: an assignment with the title is not
     created again, a saved outline is kept, questions whose rubric matches the
     file are left alone, and grouped versions stay grouped. So a run that
-    stops partway can simply be repeated.
+    stops partway can simply be repeated. With --no-version-set the versions
+    are not grouped, so some of an exam's versions can be set up first and
+    all of them grouped by a later run that lists every version.
     """
     try:
         config = load_exam_config(config_path)
@@ -895,7 +905,9 @@ def setup_exam(
 
     client = GradescopeClient(base_url=base_url, auth_state_path=auth_state_path)
     try:
-        results = client.setup_exam(config, replace_rubrics=replace_rubrics, dry_run=dry_run, headless=headless)
+        results = client.setup_exam(
+            config, replace_rubrics=replace_rubrics, dry_run=dry_run, headless=headless, version_set=version_set
+        )
     except Exception as e:
         typer.echo(f"Failed to set up '{config.title}': {e}", err=True)
         raise typer.Exit(code=1) from e
