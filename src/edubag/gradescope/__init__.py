@@ -597,6 +597,10 @@ def grading_snapshot(
         bool,
         typer.Option("--scores/--no-scores", help="Also download each version's scores CSV"),
     ] = True,
+    assignment: Annotated[
+        list[str] | None,
+        typer.Option(help="A standalone assignment (not in a container) to include; repeatable"),
+    ] = None,
     headless: Annotated[
         bool,
         typer.Option(
@@ -613,12 +617,17 @@ def grading_snapshot(
 ) -> None:
     """Save per-question grading progress (and scores) of assignment containers.
 
-    Reads the Grading Dashboard of every version of each ASSIGNMENT_CONTAINER into
-    SAVE_DIR/dashboards.json, and downloads each version's scores CSV.
+    Reads the Grading Dashboard of every version of each ASSIGNMENT_CONTAINER (and of each
+    --assignment) into SAVE_DIR/dashboards.json, and downloads each one's scores CSV.
     """
     client = GradescopeClient(base_url=base_url, auth_state_path=auth_state_path)
     path = client.save_grading_snapshot(
-        course, assignment_containers, save_dir, scores=scores, headless=headless
+        course,
+        assignment_containers,
+        save_dir,
+        scores=scores,
+        headless=headless,
+        assignments=assignment or (),
     )
     typer.echo(f"Grading snapshot saved to {path}")
 

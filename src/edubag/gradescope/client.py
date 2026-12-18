@@ -982,6 +982,7 @@ class GradescopeClient(LMSClient):
         username: str | None = None,
         password: str | None = None,
         evaluations: Collection[str] = (),
+        assignments: Collection[str] = (),
     ) -> Path:
         """Save a snapshot of the grading of one or more assignment containers (version sets).
 
@@ -999,7 +1000,11 @@ class GradescopeClient(LMSClient):
                                            "num_active_submissions", "grading_progress",
                                            "scores_csv": file name or null,
                                            "evaluations_zip": file name or null,
-                                           "dashboard": GradingDashboard assignment props}]}]}
+                                           "dashboard": GradingDashboard assignment props}]}],
+             "assignments": [same fields as a version, version_name null]}
+
+        ``assignments`` are standalone assignments (not in any container) to snapshot the same
+        way, e.g. an early sitting's multiple choice; ``evaluations`` may list them too.
 
         For the containers listed in ``evaluations``, each version's "Export Evaluations" zip
         (rubric items applied per question submission; see ``edubag.gradescope.evaluations``)
@@ -1037,7 +1042,37 @@ class GradescopeClient(LMSClient):
                     table_data = self._read_assignments_table(page)
                     fetched_at = datetime.now().astimezone().isoformat(timespec="seconds")
 
-                    snapshot: dict = {"course": str(course), "fetched_at": fetched_at, "containers": []}
+                    snapshot: dict = {
+                        "course": str(course), "fetched_at": fetched_at, "containers": [], "assignments": []
+                    }
+                    wanted_evaluations = {str(c) for c in evaluations}
+
+                    def fetch(version: dict, with_evaluations: bool) -> None:
+                        """Add a version's dashboard, scores CSV and evaluations zip to it."""
+                        page.goto(f"{self._assignment_url(course, version['id'])}/grade")
+                        page.wait_for_load_state("networkidle")
+                        expired(page)
+                        dashboard = page.locator('[data-react-class="GradingDashboard"]')
+                        if dashboard.count() == 0:
+                            raise RuntimeError(f"No Grading Dashboard at {page.url}")
+                        props = json.loads(dashboard.get_attribute("data-react-props") or "{}")
+                        version["dashboard"] = props.get("presenter", {}).get("assignments", {}).get(version["id"])
+                        if version["dashboard"] is None:
+                            raise RuntimeError(f"Grading Dashboard at {page.url} has no data")
+                        version["scores_csv"] = None
+                        if scores:
+                            version["scores_csv"] = self._download_in_page(
+                                page,
+                                f"{self._assignment_url(course, version['id'])}/scores.csv",
+                                save_dir,
+                                filename=f"{version['id']}_scores.csv",
+                            ).name
+                        version["evaluations_zip"] = None
+                        if with_evaluations:
+                            version["evaluations_zip"] = self._evaluations_export_in_page(
+                                page, course, version["id"], save_dir
+                            ).name
+
                     for container in containers:
                         entry = next(
                             (
@@ -1065,32 +1100,31 @@ class GradescopeClient(LMSClient):
                             versions.append(version)
 
                         for version in versions:
-                            page.goto(f"{self._assignment_url(course, version['id'])}/grade")
-                            page.wait_for_load_state("networkidle")
-                            expired(page)
-                            dashboard = page.locator('[data-react-class="GradingDashboard"]')
-                            if dashboard.count() == 0:
-                                raise RuntimeError(f"No Grading Dashboard at {page.url}")
-                            props = json.loads(dashboard.get_attribute("data-react-props") or "{}")
-                            version["dashboard"] = props.get("presenter", {}).get("assignments", {}).get(version["id"])
-                            if version["dashboard"] is None:
-                                raise RuntimeError(f"Grading Dashboard at {page.url} has no data")
-                            version["scores_csv"] = None
-                            if scores:
-                                version["scores_csv"] = self._download_in_page(
-                                    page,
-                                    f"{self._assignment_url(course, version['id'])}/scores.csv",
-                                    save_dir,
-                                    filename=f"{version['id']}_scores.csv",
-                                ).name
-                            version["evaluations_zip"] = None
-                            if str(container) in {str(c) for c in evaluations}:
-                                version["evaluations_zip"] = self._evaluations_export_in_page(
-                                    page, course, version["id"], save_dir
-                                ).name
+                            fetch(version, str(container) in wanted_evaluations)
                         snapshot["containers"].append(
                             {"id": str(container), "title": entry.get("title"), "versions": versions}
                         )
+                    for assignment in assignments:
+                        entry = next(
+                            (
+                                e
+                                for e in table_data
+                                if e.get("type") == "assignment"
+                                and str(e.get("url", "")).rstrip("/").rsplit("/", 1)[-1] == str(assignment)
+                            ),
+                            None,
+                        )
+                        if entry is None:
+                            raise RuntimeError(f"No assignment {assignment} in course {course}")
+                        version = {
+                            "id": str(assignment),
+                            "title": entry.get("title"),
+                            "version_name": None,
+                            "num_active_submissions": entry.get("num_active_submissions"),
+                            "grading_progress": entry.get("grading_progress"),
+                        }
+                        fetch(version, str(assignment) in wanted_evaluations)
+                        snapshot["assignments"].append(version)
                 finally:
                     browser.close()
 
